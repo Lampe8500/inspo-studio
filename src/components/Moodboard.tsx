@@ -3,7 +3,8 @@
 import { useState } from "react";
 import { PICK_ROLES, shotUrl } from "@/lib/client";
 import { PalettePanel } from "./PalettePanel";
-import type { Aspect, CaptureMeta, Pick, Project } from "@/lib/types";
+import { GOALS, goalById } from "@/lib/goals";
+import type { Aspect, CaptureMeta, GoalId, Library, Pick, Project } from "@/lib/types";
 
 /** Ét enkelt valg i stedet for tre knapper: hvad vil du låne fra udklippet? */
 const BORROW: { label: string; aspects: Aspect[] }[] = [
@@ -44,9 +45,12 @@ function Thumb({ pick, meta }: { pick: Pick; meta?: CaptureMeta }) {
 
 type Props = {
   project: Project;
+  library: Library;
   metas: Record<string, CaptureMeta>;
   generating: boolean;
+  canGenerate: boolean;
   onChange: (fn: (p: Project) => Project) => void;
+  onLibraryChange: (fn: (l: Library) => Library) => void;
   onFocusBoard: (captureId: string) => void;
   onGenerate: () => void;
   tab: "picks" | "palette";
@@ -57,9 +61,12 @@ type Props = {
 
 export function Moodboard({
   project,
+  library,
   metas,
   generating,
+  canGenerate,
   onChange,
+  onLibraryChange,
   onFocusBoard,
   onGenerate,
   tab,
@@ -87,6 +94,7 @@ export function Moodboard({
   const remove = (id: string) => onChange((p) => ({ ...p, picks: p.picks.filter((x) => x.id !== id) }));
 
   const count = project.picks.length;
+  const goal = goalById(project.goal);
   const paletteCount = project.palette.colors.length + project.palette.fonts.length;
 
   return (
@@ -113,7 +121,9 @@ export function Moodboard({
         {tab === "picks" && (
           <p className="mt-3 text-sm leading-snug text-neutral-400">
             {count === 0
-              ? "Klik på de dele af siderne, du kan lide. De dukker op her."
+              ? project.boards.length === 0
+                ? "Hent en side, og klik på de dele, du kan lide. De dukker op her."
+                : "Klik på de dele af siderne, du kan lide. De dukker op her."
               : "Træk i ⠿ for at ændre rækkefølgen. Den bliver sidens opbygning fra top til bund."}
           </p>
         )}
@@ -122,10 +132,12 @@ export function Moodboard({
       {tab === "palette" ? (
         <PalettePanel
           project={project}
+          library={library}
           metas={metas}
           sourceId={paletteSource}
           onSourceChange={onPaletteSource}
           onChange={onChange}
+          onLibraryChange={onLibraryChange}
         />
       ) : (
       <ol className="flex-1 space-y-2.5 overflow-y-auto px-5 pb-4">
@@ -250,24 +262,47 @@ export function Moodboard({
       )}
 
       <div className="space-y-3 border-t border-neutral-800 p-5">
-        <label className="block">
-          <span className="text-sm font-medium text-neutral-200">Hvad skal siden bruges til?</span>
-          <textarea
-            value={project.brief}
-            onChange={(e) => onChange((p) => ({ ...p, brief: e.target.value }))}
-            placeholder="Fx forside for et lille kaffebrænderi i Aarhus"
-            rows={2}
-            className="mt-1.5 w-full resize-none rounded-md bg-neutral-800 px-2.5 py-2 text-sm text-neutral-100 placeholder:text-neutral-500"
-          />
-        </label>
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-sm font-medium text-neutral-200">Om siden</span>
+          <select
+            value={project.goal}
+            onChange={(e) => onChange((p) => ({ ...p, goal: e.target.value as GoalId }))}
+            aria-label="Type side"
+            title="Type side – bestemmer hvilke sektioner Claude tilføjer"
+            className="max-w-[130px] rounded-md bg-neutral-800 px-1.5 py-1 text-xs text-neutral-200"
+          >
+            {GOALS.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.label}
+              </option>
+            ))}
+          </select>
+        </div>
+        <textarea
+          value={project.brief}
+          onChange={(e) => onChange((p) => ({ ...p, brief: e.target.value }))}
+          placeholder={`Fx ${goal.example.charAt(0).toLowerCase()}${goal.example.slice(1)}`}
+          aria-label="Hvad skal siden bruges til?"
+          rows={2}
+          className="w-full resize-none rounded-md bg-neutral-800 px-2.5 py-2 text-sm text-neutral-100 placeholder:text-neutral-500"
+        />
         <button
           data-tour="generate"
           onClick={onGenerate}
-          disabled={generating || count === 0}
+          disabled={generating || !canGenerate}
           className="w-full rounded-xl bg-sky-500 px-4 py-3 text-sm font-semibold text-white hover:bg-sky-400 disabled:cursor-not-allowed disabled:bg-neutral-800 disabled:text-neutral-500"
         >
-          {generating ? "Laver siden …" : count === 0 ? "Vælg mindst ét element først" : "Lav siden"}
+          {generating
+            ? "Laver siden …"
+            : !canGenerate
+              ? "Vælg et element eller en stil først"
+              : project.versions.length > 0
+                ? "Lav en ny version"
+                : "Lav siden"}
         </button>
+        {canGenerate && count === 0 && (
+          <p className="-mt-1 text-center text-xs text-neutral-500">Laves ud fra typen og din stil, uden udklip.</p>
+        )}
         <details className="text-xs text-neutral-500">
           <summary className="cursor-pointer select-none hover:text-neutral-300">Flere indstillinger</summary>
           <div className="mt-2 space-y-2 text-neutral-300">

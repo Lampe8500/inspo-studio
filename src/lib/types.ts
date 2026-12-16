@@ -106,7 +106,26 @@ export type SavedColor = { id: string; hex: string; role: string; from: string }
 export type SavedFont = { id: string; family: string; role: string; size: string; weight: string; from: string };
 export type Palette = { colors: SavedColor[]; fonts: SavedFont[] };
 
+/** Alt, du har gemt på tværs af projekter. Hver farve/font husker, hvilken side den kom fra. */
+export type Library = { colors: SavedColor[]; fonts: SavedFont[] };
+
+export type GoalId =
+  | "landing"
+  | "lokal"
+  | "saas"
+  | "webshop"
+  | "portfolio"
+  | "restaurant"
+  | "event"
+  | "blog"
+  | "fri";
+
 export type Project = {
+  id: string;
+  name: string;
+  goal: GoalId;
+  createdAt: string;
+  updatedAt: string;
   boards: BoardPlacement[];
   picks: Pick[];
   brief: string;
@@ -117,6 +136,11 @@ export type Project = {
 };
 
 export const emptyProject = (): Project => ({
+  id: "",
+  name: "Uden navn",
+  goal: "fri",
+  createdAt: "",
+  updatedAt: "",
   boards: [],
   picks: [],
   brief: "",
@@ -125,6 +149,17 @@ export const emptyProject = (): Project => ({
   versions: [],
   palette: { colors: [], fonts: [] },
 });
+
+/** Kort udgave af et projekt til projektlisten */
+export type ProjectSummary = {
+  id: string;
+  name: string;
+  goal: GoalId;
+  updatedAt: string;
+  picks: number;
+  versions: number;
+  colors: string[];
+};
 
 /** Det klienten sender til /api/generate for hver valgt bid */
 export type GeneratePick = {
@@ -142,13 +177,17 @@ export type GeneratePick = {
 };
 
 export type GenerateRequest = {
+  goal: GoalId;
   brief: string;
   language: "da" | "en";
   followOrder: boolean;
   picks: GeneratePick[];
   sites: { host: string; colors: Token[]; fonts: Token[] }[];
   /** Brugerens gemte farver og fonte – skal bruges, hvis de findes */
-  palette?: { colors: { hex: string; role: string }[]; fonts: { family: string; role: string }[] };
+  palette?: {
+    colors: { hex: string; role: string; from: string }[];
+    fonts: { family: string; role: string; size: string; weight: string; from: string }[];
+  };
   /** Ved rettelser: den nuværende side og hvad der skal ændres */
   refine?: { html: string; instruction: string };
 };

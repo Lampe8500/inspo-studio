@@ -14,7 +14,7 @@ const STEPS: Step[] = [
   {
     target: '[data-tour="moodboard"]',
     title: "2. Dine valg samles her",
-    text: "Træk i dem for at bestemme rækkefølgen på siden, og skriv en note, hvis noget skal være anderledes. Under “Farver og fonte” kan du gemme en sides farver og skrifttyper.",
+    text: "Træk i dem for at bestemme rækkefølgen på siden, og skriv en note, hvis noget skal være anderledes. Under “Farver og fonte” vælger du farver og skrifttyper. De gemmes i dit bibliotek, så du kan bruge dem i andre projekter.",
     place: "left",
   },
   {

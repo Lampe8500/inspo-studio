@@ -12,7 +12,7 @@ type Props = {
   error: string | null;
   onRefine: (instruction: string) => void;
   onStop: () => void;
-  pickCount: number;
+  canGenerate: boolean;
   onGenerate: () => void;
 };
 
@@ -25,7 +25,7 @@ export function Preview({
   error,
   onRefine,
   onStop,
-  pickCount,
+  canGenerate,
   onGenerate,
 }: Props) {
   const [device, setDevice] = useState<"desktop" | "mobile">("desktop");
@@ -40,13 +40,21 @@ export function Preview({
     a.href = URL.createObjectURL(blob);
     a.download = `inspo-side-${versions.indexOf(current) + 1}.html`;
     a.click();
-    URL.revokeObjectURL(a.href);
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   };
 
+  // Den genererede side åbnes inde i en sandkasse-iframe, så dens scripts ikke kører
+  // med appens rettigheder (en blob-URL har samme origin som appen).
   const openTab = () => {
     if (!current) return;
-    const url = URL.createObjectURL(new Blob([current.html], { type: "text/html" }));
+    const esc = current.html.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+    const wrapper =
+      '<!doctype html><meta charset="utf-8"><title>Inspo Studio – forhåndsvisning</title>' +
+      '<style>html,body{margin:0;height:100%}iframe{border:0;width:100%;height:100%}</style>' +
+      `<iframe sandbox="allow-scripts" srcdoc="${esc}"></iframe>`;
+    const url = URL.createObjectURL(new Blob([wrapper], { type: "text/html" }));
     window.open(url, "_blank", "noopener");
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
   };
 
   return (
@@ -135,11 +143,11 @@ export function Preview({
           <div className="flex h-full flex-col items-center justify-center gap-4 text-center">
             <p className="text-lg font-medium text-white">Du har ikke lavet en side endnu</p>
             <p className="max-w-sm text-sm text-neutral-400">
-              {pickCount === 0
-                ? "Gå tilbage til lærredet og klik på de dele af siderne, du kan lide."
-                : `Du har valgt ${pickCount} element${pickCount === 1 ? "" : "er"}. Tryk på knappen, så laver Claude siden.`}
+              {canGenerate
+                ? "Tryk på knappen, så laver Claude siden ud fra dine valg og din stil."
+                : "Gå tilbage til lærredet og klik på de dele af siderne, du kan lide, eller vælg farver og fonte."}
             </p>
-            {pickCount > 0 && (
+            {canGenerate && (
               <button onClick={onGenerate} className="rounded-xl bg-sky-500 px-5 py-2.5 font-semibold text-white hover:bg-sky-400">
                 Lav siden
               </button>

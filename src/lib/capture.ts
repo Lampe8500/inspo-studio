@@ -1,6 +1,6 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { chromium, type Page } from "playwright";
+import { chromium, type Browser, type Page } from "playwright";
 import type { CaptureMeta, CapturedElement, Token } from "./types";
 
 export const VIEWPORT_WIDTH = 1440;
@@ -43,9 +43,7 @@ export function normalizeUrl(input: string): URL {
 async function dismissCookieBanner(page: Page) {
   try {
     const clicked = await page.evaluate((words) => {
-      const nodes = Array.from(
-        document.querySelectorAll<HTMLElement>("button, [role=button], a"),
-      );
+      const nodes = Array.from(document.querySelectorAll<HTMLElement>("button, [role=button], a"));
       for (const el of nodes) {
         const t = (el.innerText || "").trim().toLowerCase();
         if (!t || t.length > 40) continue;
@@ -95,23 +93,43 @@ function extractInBrowser(args: { maxHeight: number; maxElements: number }): Raw
 
   const colorWeight = new Map<string, number>();
   const fontWeight = new Map<string, number>();
-  const addW = (m: Map<string, number>, k: string, w: number) =>
-    m.set(k, (m.get(k) || 0) + w);
+  const addW = (m: Map<string, number>, k: string, w: number) => m.set(k, (m.get(k) || 0) + w);
 
-  const isTransparent = (c: string) =>
-    c === "transparent" || c === "rgba(0, 0, 0, 0)" || /,\s*0\)$/.test(c);
+  const isTransparent = (c: string) => c === "transparent" || c === "rgba(0, 0, 0, 0)" || /,\s*0\)$/.test(c);
 
   const semantic = new Set([
-    "header", "nav", "main", "section", "footer", "article", "aside", "form",
-    "h1", "h2", "h3", "h4", "button", "img", "picture", "video", "svg", "figure",
-    "ul", "ol", "li", "blockquote", "table", "input", "textarea", "select",
+    "header",
+    "nav",
+    "main",
+    "section",
+    "footer",
+    "article",
+    "aside",
+    "form",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "button",
+    "img",
+    "picture",
+    "video",
+    "svg",
+    "figure",
+    "ul",
+    "ol",
+    "li",
+    "blockquote",
+    "table",
+    "input",
+    "textarea",
+    "select",
   ]);
 
   const out: Omit<CapturedElement, "i">[] = [];
   const seenRects = new Set<string>();
 
-  const firstText = (el: HTMLElement) =>
-    (el.innerText || "").replace(/\s+/g, " ").trim().slice(0, 160);
+  const firstText = (el: HTMLElement) => (el.innerText || "").replace(/\s+/g, " ").trim().slice(0, 160);
 
   const childSummary = (el: Element) => {
     const counts: string[] = [];
@@ -214,7 +232,8 @@ function extractInBrowser(args: { maxHeight: number; maxElements: number }): Raw
         cs.boxShadow !== "none" ||
         (cs.borderStyle !== "none" && cs.borderWidth !== "0px");
       const big = r.w >= pageW * 0.3 && r.h >= 80;
-      const layout = (cs.display.includes("flex") || cs.display.includes("grid")) && r.h >= 40 && el.children.length >= 2;
+      const layout =
+        (cs.display.includes("flex") || cs.display.includes("grid")) && r.h >= 40 && el.children.length >= 2;
       const linkBtn = tag === "a" && r.h >= 28 && r.h <= 90;
       keep = isSem || boxed || big || layout || linkBtn;
     }
@@ -273,8 +292,7 @@ function extractInBrowser(args: { maxHeight: number; maxElements: number }): Raw
   return {
     title: document.title,
     pageBackground,
-    description:
-      document.querySelector<HTMLMetaElement>('meta[name="description"]')?.content || "",
+    description: document.querySelector<HTMLMetaElement>('meta[name="description"]')?.content || "",
     height: docH,
     elements: out,
     colors: top(colorWeight, 10),
@@ -282,21 +300,47 @@ function extractInBrowser(args: { maxHeight: number; maxElements: number }): Raw
   };
 }
 
+/** Én delt browser til alle hentninger. Den startes igen, hvis den er gået ned. */
+let browserPromise: Promise<Browser> | null = null;
+function getBrowser() {
+  if (!browserPromise) {
+    browserPromise = chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined }).then((b) => {
+      b.on("disconnected", () => {
+        browserPromise = null;
+      });
+      return b;
+    });
+    browserPromise.catch(() => {
+      browserPromise = null;
+    });
+  }
+  return browserPromise;
+}
+
 export async function capturePage(rawUrl: string): Promise<{ meta: CaptureMeta; shot: Buffer }> {
   const url = normalizeUrl(rawUrl);
-  const browser = await chromium.launch({
-    executablePath: process.env.CHROMIUM_PATH || undefined,
+  const browser = await getBrowser();
+  const context = await browser.newContext({
+    viewport: { width: VIEWPORT_WIDTH, height: VIEWPORT_HEIGHT },
+    deviceScaleFactor: 1,
+    locale: "da-DK",
+    userAgent:
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36 inspo-studio",
   });
   try {
-    const context = await browser.newContext({
-      viewport: { width: VIEWPORT_WIDTH, height: VIEWPORT_HEIGHT },
-      deviceScaleFactor: 1,
-      locale: "da-DK",
-      userAgent:
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36 inspo-studio",
-    });
-    const page = await context.newPage();
-    await page.goto(url.toString(), { waitUntil: "domcontentloaded", timeout: 45000 });
+    let page = await context.newPage();
+    try {
+      await page.goto(url.toString(), { waitUntil: "domcontentloaded", timeout: 45000 });
+    } catch (err) {
+      // Skrev brugeren bare "eksempel.dk", og virker https ikke, prøver vi http.
+      const noScheme = !/^https?:\/\//i.test(rawUrl.trim());
+      if (!noScheme || url.protocol !== "https:" || !/ERR_SSL|ERR_CONNECTION|ERR_CERT/.test(String(err))) throw err;
+      url.protocol = "http:";
+      // Ny fane – den gamle er stadig i gang med at vise Chromes fejlside.
+      await page.close();
+      page = await context.newPage();
+      await page.goto(url.toString(), { waitUntil: "domcontentloaded", timeout: 45000 });
+    }
     await page.waitForLoadState("networkidle", { timeout: 10000 }).catch(() => {});
     await dismissCookieBanner(page);
     await scrollThrough(page);
@@ -334,6 +378,6 @@ export async function capturePage(rawUrl: string): Promise<{ meta: CaptureMeta; 
     };
     return { meta, shot };
   } finally {
-    await browser.close();
+    await context.close();
   }
 }
