@@ -40,26 +40,73 @@ export function normalizeUrl(input: string): URL {
   return url;
 }
 
+/** Kendte cookie-løsninger (Cookiebot, OneTrust, Cookie Information, Usercentrics, Didomi, CookieYes m.fl.) */
+const COOKIE_SELECTORS = [
+  "#CybotCookiebotDialogBodyLevelButtonLevelOptinAllowAll",
+  "#CybotCookiebotDialogBodyButtonAccept",
+  "#onetrust-accept-btn-handler",
+  ".coi-banner__accept",
+  "[data-testid=uc-accept-all-button]",
+  "#didomi-notice-agree-button",
+  ".cky-btn-accept",
+  ".cc-allow",
+  ".cmplz-accept",
+  "#cookiescript_accept",
+  "[data-cookiefirst-action=accept]",
+];
+
 async function dismissCookieBanner(page: Page) {
   try {
-    const clicked = await page.evaluate((words) => {
-      const nodes = Array.from(document.querySelectorAll<HTMLElement>("button, [role=button], a"));
-      for (const el of nodes) {
-        const t = (el.innerText || "").trim().toLowerCase();
-        if (!t || t.length > 40) continue;
-        if (!words.includes(t)) continue;
-        const r = el.getBoundingClientRect();
-        if (r.width === 0 || r.height === 0) continue;
-        el.click();
-        return true;
+    // 1. Kendte løsninger. Playwrights CSS-locators går også ind i shadow DOM.
+    for (const sel of COOKIE_SELECTORS) {
+      const btn = page.locator(sel).first();
+      if (await btn.isVisible().catch(() => false)) {
+        await btn.click({ timeout: 2000 }).catch(() => {});
+        await page.waitForTimeout(600);
+        break;
       }
-      return false;
-    }, COOKIE_WORDS);
-    if (clicked) await page.waitForTimeout(600);
+    }
+    // 2. Knapper med "Accepter alle" o.l. – også inde i iframes.
+    for (const frame of page.frames()) {
+      const clicked = await frame
+        .evaluate((words) => {
+          const nodes = Array.from(document.querySelectorAll<HTMLElement>("button, [role=button], a"));
+          for (const el of nodes) {
+            const t = (el.innerText || "").trim().toLowerCase();
+            if (!t || t.length > 40 || !words.includes(t)) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width === 0 || r.height === 0) continue;
+            el.click();
+            return true;
+          }
+          return false;
+        }, COOKIE_WORDS)
+        .catch(() => false);
+      if (clicked) {
+        await page.waitForTimeout(600);
+        break;
+      }
+    }
+    // 3. Fjern bannere, der stadig ligger fast over siden.
+    await page.evaluate(() => {
+      for (const el of Array.from(document.querySelectorAll<HTMLElement>("body *"))) {
+        const cs = getComputedStyle(el);
+        if (cs.position !== "fixed" && cs.position !== "sticky") continue;
+        if (/cookie|samtykke|consent|privatliv/i.test((el.id + " " + el.className + " " + el.innerText).slice(0, 2000))) {
+          const r = el.getBoundingClientRect();
+          if (r.height > 60) el.remove();
+        }
+      }
+      document.documentElement.style.overflow = "";
+      document.body.style.overflow = "";
+    });
   } catch {
     // ligegyldigt – banneret bliver bare på billedet
   }
 }
+
+/** Kendetegn for sider, der blokerer robotter. */
+const BLOCKED = /just a moment|attention required|access denied|verify you are human|are you a robot|captcha|bot protection|adgang nægtet|checking your browser/i;
 
 async function scrollThrough(page: Page) {
   // Rul ned gennem siden, så lazy-loadede billeder og "reveal on scroll" bliver vist.
@@ -320,17 +367,21 @@ function getBrowser() {
 export async function capturePage(rawUrl: string): Promise<{ meta: CaptureMeta; shot: Buffer }> {
   const url = normalizeUrl(rawUrl);
   const browser = await getBrowser();
+  const major = browser.version().split(".")[0];
   const context = await browser.newContext({
     viewport: { width: VIEWPORT_WIDTH, height: VIEWPORT_HEIGHT },
     deviceScaleFactor: 1,
     locale: "da-DK",
-    userAgent:
-      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36 inspo-studio",
+    timezoneId: "Europe/Copenhagen",
+    // Ligne en almindelig Chrome; "HeadlessChrome" bliver afvist af mange sider.
+    userAgent: `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`,
+    extraHTTPHeaders: { "Accept-Language": "da-DK,da;q=0.9,en;q=0.8" },
   });
   try {
     let page = await context.newPage();
+    let response;
     try {
-      await page.goto(url.toString(), { waitUntil: "domcontentloaded", timeout: 45000 });
+      response = await page.goto(url.toString(), { waitUntil: "domcontentloaded", timeout: 45000 });
     } catch (err) {
       // Skrev brugeren bare "eksempel.dk", og virker https ikke, prøver vi http.
       const noScheme = !/^https?:\/\//i.test(rawUrl.trim());
@@ -339,9 +390,19 @@ export async function capturePage(rawUrl: string): Promise<{ meta: CaptureMeta; 
       // Ny fane – den gamle er stadig i gang med at vise Chromes fejlside.
       await page.close();
       page = await context.newPage();
-      await page.goto(url.toString(), { waitUntil: "domcontentloaded", timeout: 45000 });
+      response = await page.goto(url.toString(), { waitUntil: "domcontentloaded", timeout: 45000 });
     }
     await page.waitForLoadState("networkidle", { timeout: 10000 }).catch(() => {});
+
+    // Blokerer siden robotter, så sig det tydeligt i stedet for at vise et tomt billede.
+    const status = response?.status() ?? 200;
+    const probe = await page
+      .evaluate(() => ({ title: document.title, text: (document.body?.innerText || "").slice(0, 600) }))
+      .catch(() => ({ title: "", text: "" }));
+    if (BLOCKED.test(probe.title) || (status >= 400 && BLOCKED.test(probe.text))) {
+      throw new Error("Siden blokerer automatiske besøg (fx en robot-kontrol). Prøv en anden side, eller et link til en underside.");
+    }
+    if (status >= 400) throw new Error(`Siden svarede med fejl ${status}.`);
     await dismissCookieBanner(page);
     await scrollThrough(page);
     await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});

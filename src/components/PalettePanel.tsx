@@ -13,7 +13,10 @@ type Props = {
   onSourceChange: (id: string) => void;
   onChange: (fn: (p: Project) => Project) => void;
   onLibraryChange: (fn: (l: Library) => Library) => void;
+  withUndo: (label: string, apply: () => void) => void;
 };
+
+const COLOR_ROLES = ["Baggrund", "Flade", "Tekst", "Accent"];
 
 const sameFont = (a: { family: string; role: string }, b: { family: string; role: string }) =>
   a.family === b.family && a.role === b.role;
@@ -31,7 +34,7 @@ function bySource(lib: Library) {
   return [...groups.entries()];
 }
 
-export function PalettePanel({ project, library, metas, sourceId, onSourceChange, onChange, onLibraryChange }: Props) {
+export function PalettePanel({ project, library, metas, sourceId, onSourceChange, onChange, onLibraryChange, withUndo }: Props) {
   const [copied, setCopied] = useState<string | null>(null);
   const boards = project.boards.filter((b) => metas[b.captureId]);
   const source = metas[sourceId ?? ""] ?? metas[boards[0]?.captureId ?? ""];
@@ -109,13 +112,20 @@ export function PalettePanel({ project, library, metas, sourceId, onSourceChange
   const applyGroupColors = (colors: SavedColor[]) => onChange((p) => ({ ...p, palette: { ...p.palette, colors } }));
   const applyGroupFonts = (fonts: SavedFont[]) => onChange((p) => ({ ...p, palette: { ...p.palette, fonts } }));
   const deleteFromLibrary = (kind: "colors" | "fonts", id: string) =>
-    onLibraryChange((l) => ({ ...l, [kind]: (l[kind] as { id: string }[]).filter((x) => x.id !== id) }));
-  const deleteGroup = (host: string) => {
-    if (!window.confirm(`Slette alle farver og fonte fra ${host} i biblioteket?`)) return;
-    onLibraryChange((l) => ({
-      colors: l.colors.filter((c) => (c.from || "Ukendt") !== host),
-      fonts: l.fonts.filter((f) => (f.from || "Ukendt") !== host),
-    }));
+    withUndo(kind === "colors" ? "Farven er slettet fra biblioteket." : "Fonten er slettet fra biblioteket.", () =>
+      onLibraryChange((l) => ({ ...l, [kind]: (l[kind] as { id: string }[]).filter((x) => x.id !== id) })),
+    );
+  const deleteGroup = (host: string) =>
+    withUndo(`Alt fra ${host} er slettet fra biblioteket.`, () =>
+      onLibraryChange((l) => ({
+        colors: l.colors.filter((c) => (c.from || "Ukendt") !== host),
+        fonts: l.fonts.filter((f) => (f.from || "Ukendt") !== host),
+      })),
+    );
+  /** Ret en farves rolle – både i projektet og i biblioteket. */
+  const setColorRole = (hex: string, role: string) => {
+    onChange((p) => ({ ...p, palette: { ...p.palette, colors: p.palette.colors.map((c) => (c.hex === hex ? { ...c, role } : c)) } }));
+    onLibraryChange((l) => ({ ...l, colors: l.colors.map((c) => (c.hex === hex ? { ...c, role } : c)) }));
   };
 
   const fromSiteFonts = found ? found.fonts : [];
@@ -142,17 +152,35 @@ export function PalettePanel({ project, library, metas, sourceId, onSourceChange
         ) : (
           <div className="space-y-2 rounded-xl bg-neutral-950/60 p-2.5 ring-1 ring-neutral-800">
             {used.colors.length > 0 ? (
-              <div className="flex overflow-hidden rounded-lg ring-1 ring-white/10">
+              <div className="grid grid-cols-4 gap-1.5">
                 {used.colors.map((c) => (
-                  <button
-                    key={c.hex}
-                    onClick={() => toggleColorInProject(c)}
-                    title={`${c.role} · ${c.hex} fra ${c.from} – klik for at fjerne fra projektet`}
-                    className="group relative h-10 flex-1"
-                    style={{ background: c.hex, color: readableOn(c.hex) }}
-                  >
-                    <span className="text-[10px] opacity-0 group-hover:opacity-100">✕</span>
-                  </button>
+                  <div key={c.hex} className="group relative">
+                    <div
+                      className="flex h-9 items-end justify-center rounded-md pb-0.5 font-mono text-[9px] ring-1 ring-white/10"
+                      style={{ background: c.hex, color: readableOn(c.hex) }}
+                      title={`${c.hex} fra ${c.from}`}
+                    >
+                      {c.hex.slice(1)}
+                    </div>
+                    <button
+                      onClick={() => withUndo("Farven er fjernet fra projektet.", () => toggleColorInProject(c))}
+                      aria-label={`Fjern ${c.hex} fra projektet`}
+                      className="absolute -right-1 -top-1 hidden h-4 w-4 items-center justify-center rounded-full bg-neutral-200 text-[9px] text-neutral-900 group-hover:flex focus:flex"
+                    >
+                      ✕
+                    </button>
+                    <select
+                      value={c.role}
+                      onChange={(e) => setColorRole(c.hex, e.target.value)}
+                      aria-label={`Rolle for ${c.hex}`}
+                      title="Ret rollen, hvis den er gættet forkert"
+                      className="mt-1 w-full cursor-pointer appearance-none rounded bg-transparent text-center text-[10px] text-neutral-400 hover:bg-neutral-800 hover:text-white"
+                    >
+                      {COLOR_ROLES.map((r) => (
+                        <option key={r}>{r}</option>
+                      ))}
+                    </select>
+                  </div>
                 ))}
               </div>
             ) : (
@@ -168,7 +196,7 @@ export function PalettePanel({ project, library, metas, sourceId, onSourceChange
                     {f.role} · {f.from}
                   </span>
                   <button
-                    onClick={() => toggleFontInProject(f)}
+                    onClick={() => withUndo("Fonten er fjernet fra projektet.", () => toggleFontInProject(f))}
                     className="ml-auto text-xs text-neutral-600 opacity-0 hover:text-red-400 group-hover:opacity-100 focus:opacity-100"
                     aria-label={`Fjern ${f.family} fra projektet`}
                   >

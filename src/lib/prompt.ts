@@ -1,6 +1,7 @@
 import "server-only";
 import type Anthropic from "@anthropic-ai/sdk";
 import { goalById } from "./goals";
+import { motionPromptLines } from "./motion";
 import type { GeneratePick, GenerateRequest } from "./types";
 
 // Prompten til Claude. Ligger for sig selv, så den kan læses og testes uden at kalde API'et.
@@ -43,7 +44,9 @@ Når kilderne er uenige, gælder denne rækkefølge (højest først):
 </indhold>
 
 <teknik>
-- Semantisk HTML (header, nav, main, section, footer), én h1, logisk overskriftsrækkefølge, synlig fokus, alt-tekster, labels på formularfelter.
+- Semantisk HTML: <header> med menu, <main> hvor hver sektion er sit eget direkte barn (<section> med et kort id, fx id="ydelser"), og <footer>. Det gør det muligt for brugeren at rette én sektion ad gangen.
+- Én h1, logisk overskriftsrækkefølge, synlig fokus, alt-tekster, labels på formularfelter.
+- Kort i en række får data-card. Store nøgletal får data-counter.
 - Responsiv fra 360px til 1440px. Mobilmenu med lidt vanilla-JavaScript.
 - Links bruger href="#". Ingen formularer sender noget.
 - Tailwind via <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>. Læg paletten og fontene som CSS-variabler i :root og brug dem. Fonte fra Google Fonts. Ingen andre eksterne scripts.
@@ -128,6 +131,7 @@ export function buildUserContent(req: GenerateRequest): Anthropic.Beta.BetaConte
       "</kildesider>",
     );
   }
+  intro.push(...motionPromptLines(req.motion ?? []));
   content.push({ type: "text", text: intro.join("\n") });
 
   req.picks.forEach((p, idx) => {
@@ -139,7 +143,18 @@ export function buildUserContent(req: GenerateRequest): Anthropic.Beta.BetaConte
     content.push({ type: "text", text: "</udklip>" });
   });
 
-  if (req.refine) {
+  if (req.refine?.section) {
+    content.push({
+      type: "text",
+      text:
+        "<hele_siden>\n" +
+        req.refine.html +
+        "\n</hele_siden>\n\n" +
+        `<valgt_sektion nr="${req.refine.section.index + 1}">\n${req.refine.section.html}\n</valgt_sektion>\n\n` +
+        `<rettelse>${req.refine.instruction.trim()}</rettelse>\n\n` +
+        "Svar kun med den nye udgave af den valgte sektion.",
+    });
+  } else if (req.refine) {
     content.push({
       type: "text",
       text:
@@ -147,10 +162,27 @@ export function buildUserContent(req: GenerateRequest): Anthropic.Beta.BetaConte
         req.refine.html +
         "\n</nuvaerende_side>\n\n" +
         `<rettelse>${req.refine.instruction.trim()}</rettelse>\n\n` +
-        "Lav kun rettelsen og det, den nødvendigvis kræver. Bevar resten af siden og designsystemet uændret. Svar med hele det opdaterede HTML-dokument.",
+        "Lav rettelsen, og det den nødvendigvis kræver, alle de steder på siden, hvor den gælder. " +
+        "Bevar alt andet: designsystem, tekster, rækkefølge og data-attributter. " +
+        "Svar med hele det opdaterede HTML-dokument.",
     });
   } else {
     content.push({ type: "text", text: "Lav nu siden." });
   }
   return content;
 }
+
+export const SECTION_SYSTEM = `Du er en erfaren webdesigner og frontend-udvikler. Du retter ÉN sektion på en eksisterende side, som brugeren har valgt.
+
+<regler>
+- Du får hele siden som reference og den valgte sektion. Ret kun den valgte sektion efter brugerens ønske.
+- Bevar sidens designsystem: de samme CSS-variabler, farver, fonte, afstande, hjørner og Tailwind-klasser, som resten af siden bruger. Find dem i kommentaren øverst i <head> og i den øvrige kode.
+- Bevar sektionens yderste element (samme tag og id), medmindre ønsket kræver noget andet, og bevar data-attributter som data-card, data-counter, data-speed og data-horizontal.
+- Bevar tekstens sprog og tone. Kopier ikke tekst fra andre sider.
+- Hold sektionen tilgængelig og responsiv (360-1440px).
+- Har sektionen brug for lidt ekstra CSS, så læg en <style> inde i sektionen.
+</regler>
+
+<output>
+Svar KUN med den nye sektion som HTML: ét element fra start-tag til slut-tag. Ingen forklaring, ingen markdown, intet <html>, <head> eller <body>.
+</output>`;

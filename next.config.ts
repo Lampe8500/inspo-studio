@@ -1,7 +1,8 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* config options here */
+  // Next.js-mærket nederst til venstre dækker appens egne knapper.
+  devIndicators: false,
   cacheComponents: true,
   partialPrefetching: true,
   turbopack: {

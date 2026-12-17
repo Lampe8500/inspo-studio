@@ -172,8 +172,12 @@ export function Board({
             }}
           >
             <span
-              className="absolute -top-px -left-px bg-emerald-400 text-emerald-950 font-bold px-1.5 leading-tight"
-              style={{ fontSize: labelSize * 1.2 }}
+              className="absolute left-0 whitespace-nowrap rounded-t bg-emerald-400 px-1.5 font-bold leading-tight text-emerald-950"
+              // Over rammen, så etiketten ikke dækker det valgte. Er der ikke plads øverst på siden, under den.
+              style={{
+                fontSize: labelSize * 1.2,
+                ...(p.rect.y > labelSize * 2 ? { bottom: "100%" } : { top: "100%", borderRadius: "0 0 4px 4px" }),
+              }}
             >
               {pickNumbers.get(p.id)} · {p.role}
             </span>
@@ -193,7 +197,11 @@ export function Board({
           >
             <span
               className="absolute left-0 flex items-center gap-1.5 whitespace-nowrap leading-tight"
-              style={{ fontSize: labelSize, top: -labelSize * 1.6 }}
+              style={
+                myPicks.some((p) => p.elementIndex === hovered.i) || hovered.rect.y < labelSize * 2
+                  ? { fontSize: labelSize, top: `calc(100% + ${labelSize * 0.4}px)` }
+                  : { fontSize: labelSize, top: -labelSize * 1.6 }
+              }
             >
               <span className="bg-sky-500 px-1.5 py-px font-semibold text-white">
                 {myPicks.some((p) => p.elementIndex === hovered.i) ? "Klik for at fjerne" : `Klik for at vælge: ${ROLE_DA[hovered.role]}`}

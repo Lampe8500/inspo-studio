@@ -87,3 +87,13 @@ export function cleanHtml(raw: string) {
   if (start > 0) s = s.slice(start);
   return s.trim();
 }
+
+/** Svaret ved rettelse af én sektion: kun elementet, uden markdown eller hele dokumentet. */
+export function cleanSection(raw: string) {
+  let s = raw.trim().replace(/^```(?:html)?\s*/i, "").replace(/```\s*$/i, "").trim();
+  // Sendte modellen alligevel et helt dokument, tag body-indholdet.
+  const body = /<body[^>]*>([\s\S]*?)<\/body>/i.exec(s);
+  if (body) s = body[1].trim();
+  const start = s.indexOf("<");
+  return start >= 0 ? s.slice(start) : "";
+}

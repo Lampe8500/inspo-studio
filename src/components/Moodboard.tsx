@@ -46,6 +46,7 @@ function Thumb({ pick, meta }: { pick: Pick; meta?: CaptureMeta }) {
 type Props = {
   project: Project;
   library: Library;
+  withUndo: (label: string, apply: () => void) => void;
   metas: Record<string, CaptureMeta>;
   generating: boolean;
   canGenerate: boolean;
@@ -62,6 +63,7 @@ type Props = {
 export function Moodboard({
   project,
   library,
+  withUndo,
   metas,
   generating,
   canGenerate,
@@ -91,7 +93,8 @@ export function Moodboard({
       return { ...p, picks };
     });
 
-  const remove = (id: string) => onChange((p) => ({ ...p, picks: p.picks.filter((x) => x.id !== id) }));
+  const remove = (id: string) =>
+    withUndo("Valget er fjernet.", () => onChange((p) => ({ ...p, picks: p.picks.filter((x) => x.id !== id) })));
 
   const count = project.picks.length;
   const goal = goalById(project.goal);
@@ -138,6 +141,7 @@ export function Moodboard({
           onSourceChange={onPaletteSource}
           onChange={onChange}
           onLibraryChange={onLibraryChange}
+          withUndo={withUndo}
         />
       ) : (
       <ol className="flex-1 space-y-2.5 overflow-y-auto px-5 pb-4">

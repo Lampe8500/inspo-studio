@@ -4,10 +4,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Canvas, type CanvasHandle } from "./Canvas";
 import { Moodboard } from "./Moodboard";
 import { Preview } from "./Preview";
+import { MotionLab } from "./MotionLab";
 import { NewProject, type NewProjectInput } from "./NewProject";
 import { ProjectMenu } from "./ProjectMenu";
 import { Tour, tourSeen } from "./Tour";
-import { cleanHtml, cropToBase64, defaultPickRole, uid } from "@/lib/client";
+import { cleanHtml, cleanSection, cropToBase64, defaultPickRole, uid } from "@/lib/client";
+import { injectMotion, loadRuntime, stripMotion } from "@/lib/motion";
+import { replaceBlock } from "@/lib/sections";
 import type {
   CaptureMeta,
   CapturedElement,
@@ -82,8 +85,8 @@ export function Studio() {
   const [metas, setMetas] = useState<Record<string, CaptureMeta>>({});
   const [loadingUrls, setLoadingUrls] = useState<string[]>([]);
   const [url, setUrl] = useState("");
-  const [toasts, setToasts] = useState<{ id: string; text: string }[]>([]);
-  const [tab, setTab] = useState<"canvas" | "preview">("canvas");
+  const [toasts, setToasts] = useState<{ id: string; text: string; undo?: () => void }[]>([]);
+  const [tab, setTab] = useState<"canvas" | "preview" | "motion">("canvas");
   const [generating, setGenerating] = useState(false);
   const [streamText, setStreamText] = useState("");
   const [genError, setGenError] = useState<string | null>(null);
@@ -102,11 +105,33 @@ export function Studio() {
     setProjectState((p) => (p ? fn(p) : p));
   }, []);
 
-  const toast = useCallback((text: string) => {
+  const toast = useCallback((text: string, undo?: () => void) => {
     const id = uid();
-    setToasts((t) => [...t, { id, text }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 7000);
+    setToasts((t) => [...t.filter((x) => !(undo && x.undo)), { id, text, undo }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), undo ? 8000 : 7000);
   }, []);
+
+  // Seneste projekt og bibliotek, så "Fortryd" kan gå tilbage til tilstanden før en sletning.
+  const projectRef = useRef<Project | null>(null);
+  const libraryRef = useRef<Library | null>(null);
+  useEffect(() => {
+    projectRef.current = project;
+    libraryRef.current = library;
+  });
+
+  /** Udfør en sletning og vis "Fortryd". */
+  const withUndo = useCallback(
+    (label: string, apply: () => void) => {
+      const p = projectRef.current;
+      const l = libraryRef.current;
+      apply();
+      toast(label, () => {
+        setProjectState((cur) => (cur && p && cur.id === p.id ? p : cur));
+        setLibrary(l);
+      });
+    },
+    [toast],
+  );
 
   const refreshProjects = useCallback(async () => {
     const list = (await fetch("/api/projects").then((r) => r.json())) as ProjectSummary[];
@@ -258,12 +283,18 @@ export function Studio() {
 
   const deleteCurrent = async () => {
     if (!project) return;
-    if (!window.confirm(`Slette projektet “${project.name}”? Det kan ikke fortrydes. Dit bibliotek bliver ikke slettet.`)) return;
+    const snapshot = project;
+    await projectSave.flush();
     projectSave.skipNext();
     await fetch(`/api/projects/${project.id}`, { method: "DELETE" });
     const list = (await refreshProjects()).filter((x) => x.id !== project.id);
     if (list[0]) await openProject(list[0].id);
     else showProject(null, metas);
+    toast(`Projektet “${snapshot.name}” er slettet.`, async () => {
+      await putJson(`/api/projects/${snapshot.id}`, snapshot);
+      await refreshProjects();
+      await openProject(snapshot.id);
+    });
   };
 
   const togglePick = useCallback(
@@ -295,7 +326,8 @@ export function Studio() {
   const pickNumbers = useMemo(() => new Map((picks ?? []).map((p, i) => [p.id, i + 1])), [picks]);
 
   const buildRequest = async (p: Project, refine?: GenerateRequest["refine"]): Promise<GenerateRequest> => {
-    const usable = p.picks.filter((x) => metas[x.captureId]?.elements[x.elementIndex]);
+    // Ved rettelse af én sektion er udklippene ikke nødvendige – siden selv er referencen.
+    const usable = refine?.section ? [] : p.picks.filter((x) => metas[x.captureId]?.elements[x.elementIndex]);
     const reqPicks = await Promise.all(
       usable.map(async (x) => {
         const meta = metas[x.captureId];
@@ -330,14 +362,15 @@ export function Studio() {
               fonts: pal.fonts.map((f) => ({ family: f.family, role: f.role, size: f.size, weight: f.weight, from: f.from })),
             }
           : undefined,
+      motion: p.motion.effects,
       refine,
     };
   };
 
   const canGenerate = !!project && (project.picks.length > 0 || project.palette.colors.length + project.palette.fonts.length > 0);
 
-  const generate = async (refine?: { html: string; instruction: string }) => {
-    if (!project || !canGenerate || generating) return;
+  const generate = async (refine?: GenerateRequest["refine"]) => {
+    if (!project || generating || (!canGenerate && !refine)) return;
     const projectId = project.id;
     setTab("preview");
     setGenerating(true);
@@ -348,7 +381,8 @@ export function Studio() {
     let text = "";
     let failed: string | null = null;
     try {
-      const body = await buildRequest(project, refine);
+      // Bevægelses-scriptet sendes ikke med til Claude; det lægges på igen bagefter.
+      const body = await buildRequest(project, refine && { ...refine, html: stripMotion(refine.html) });
       const r = await fetch("/api/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -389,12 +423,35 @@ export function Studio() {
       setGenerating(false);
     }
 
-    const html = cleanHtml(text);
-    if (html.includes("</html>") || (html.length > 500 && !failed)) {
+    let html = "";
+    if (refine?.section) {
+      const part = cleanSection(text);
+      if (part && !failed) {
+        try {
+          html = replaceBlock(refine.html, refine.section.index, part);
+        } catch (err) {
+          failed = err instanceof Error ? err.message : String(err);
+        }
+      }
+    } else {
+      const full = cleanHtml(text);
+      if (full.includes("</html>") || (full.length > 500 && !failed)) {
+        html = full;
+        // Valgte effekter lægges på automatisk (også efter en rettelse af hele siden).
+        if (project.motion.effects.length) {
+          try {
+            html = injectMotion(html, project.motion, await loadRuntime());
+          } catch {
+            // siden virker også uden
+          }
+        }
+      }
+    }
+    if (html) {
       const version = {
         id: uid(),
         createdAt: new Date().toISOString(),
-        instruction: refine?.instruction ?? "",
+        instruction: refine ? (refine.section ? `Sektion ${refine.section.index + 1}: ` : "") + refine.instruction : "",
         html,
       };
       // Kun hvis brugeren stadig er i samme projekt.
@@ -404,21 +461,40 @@ export function Studio() {
     if (failed) setGenError(failed);
   };
 
-  const currentHtml = () => {
-    if (!project) return "";
-    const v = project.versions.find((x) => x.id === currentVersion) ?? project.versions[project.versions.length - 1];
-    return v?.html ?? "";
+  const currentVersionObj = project
+    ? (project.versions.find((x) => x.id === currentVersion) ?? project.versions[project.versions.length - 1])
+    : undefined;
+  const currentHtml = () => currentVersionObj?.html ?? "";
+
+  /** Bevægelses-fanen: læg de valgte effekter på den viste version som en ny version (uden AI). */
+  const applyMotion = async () => {
+    if (!project || !currentVersionObj) return;
+    try {
+      const html = injectMotion(currentVersionObj.html, project.motion, await loadRuntime());
+      const version = {
+        id: uid(),
+        createdAt: new Date().toISOString(),
+        instruction: project.motion.effects.length ? `Bevægelse: ${project.motion.effects.length} effekter` : "Uden bevægelse",
+        html,
+      };
+      setProject((p) => ({ ...p, versions: [...p.versions, version] }));
+      setCurrentVersion(version.id);
+      setTab("preview");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const removeBoard = (id: string) => {
     if (!project) return;
     const n = project.picks.filter((x) => x.captureId === id).length;
-    if (n > 0 && !window.confirm(`Fjerne siden? ${n} valgt${n === 1 ? "" : "e"} element${n === 1 ? "" : "er"} fra den forsvinder også.`)) return;
-    setProject((p) => ({
-      ...p,
-      boards: p.boards.filter((b) => b.captureId !== id),
-      picks: p.picks.filter((x) => x.captureId !== id),
-    }));
+    withUndo(`${metas[id]?.host ?? "Siden"} er fjernet${n ? ` sammen med ${n} valg` : ""}.`, () =>
+      setProject((p) => ({
+        ...p,
+        boards: p.boards.filter((b) => b.captureId !== id),
+        picks: p.picks.filter((x) => x.captureId !== id),
+      })),
+    );
   };
 
   const steps = project
@@ -485,6 +561,22 @@ export function Studio() {
               </div>
             ))}
           </nav>
+        )}
+        {project && (
+          <button
+            onClick={() => setTab(tab === "motion" ? "canvas" : "motion")}
+            aria-pressed={tab === "motion"}
+            className={`flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-sm ${
+              tab === "motion" ? "bg-sky-500 text-white" : "text-neutral-300 ring-1 ring-neutral-700 hover:text-white"
+            }`}
+          >
+            ✦ Bevægelse
+            {project.motion.effects.length > 0 && (
+              <span className={`rounded-full px-1.5 text-[11px] ${tab === "motion" ? "bg-white/25" : "bg-neutral-800"}`}>
+                {project.motion.effects.length}
+              </span>
+            )}
+          </button>
         )}
         {hasBoards && (
           <button
@@ -592,6 +684,15 @@ export function Studio() {
               </form>
             </div>
           )}
+          {project && tab === "motion" && (
+            <MotionLab
+              motion={project.motion}
+              onChange={(motion) => setProject((p) => ({ ...p, motion }))}
+              latest={currentVersionObj}
+              onApply={() => void applyMotion()}
+              generating={generating}
+            />
+          )}
           {project && tab === "preview" && (
             <Preview
               versions={project.versions}
@@ -601,16 +702,40 @@ export function Studio() {
               streamText={streamText}
               error={genError}
               onStop={() => abortRef.current?.abort()}
-              onRefine={(instruction) => generate({ html: currentHtml(), instruction })}
+              onRefine={(instruction, section) => generate({ html: currentHtml(), instruction, section })}
               canGenerate={canGenerate}
               onGenerate={() => generate()}
+              projectName={project.name}
+              palette={project.palette}
+              onDeleteVersion={(id) =>
+                withUndo("Versionen er slettet.", () => {
+                  setProject((p) => ({ ...p, versions: p.versions.filter((v) => v.id !== id) }));
+                  setCurrentVersion(null);
+                })
+              }
             />
           )}
           {toasts.length > 0 && (
-            <div className="absolute left-1/2 top-4 z-20 flex max-w-lg -translate-x-1/2 flex-col gap-2" role="alert">
+            <div className="fixed left-1/2 top-16 z-50 flex max-w-lg -translate-x-1/2 flex-col gap-2" role="status" aria-live="polite">
               {toasts.map((t) => (
-                <div key={t.id} className="flex items-start gap-3 rounded-lg bg-red-950 px-4 py-3 text-sm text-red-200 shadow-lg ring-1 ring-red-800">
+                <div
+                  key={t.id}
+                  className={`flex items-center gap-3 rounded-lg px-4 py-3 text-sm shadow-lg ring-1 ${
+                    t.undo ? "bg-neutral-800 text-neutral-100 ring-neutral-700" : "bg-red-950 text-red-200 ring-red-800"
+                  }`}
+                >
                   <span className="flex-1">{t.text}</span>
+                  {t.undo && (
+                    <button
+                      onClick={() => {
+                        t.undo?.();
+                        setToasts((all) => all.filter((x) => x.id !== t.id));
+                      }}
+                      className="rounded-md bg-white px-2.5 py-1 text-xs font-semibold text-neutral-900 hover:bg-neutral-200"
+                    >
+                      Fortryd
+                    </button>
+                  )}
                   <button
                     onClick={() => setToasts((all) => all.filter((x) => x.id !== t.id))}
                     aria-label="Luk"
@@ -623,8 +748,9 @@ export function Studio() {
             </div>
           )}
         </main>
-        {project && library && (
+        {project && library && tab !== "motion" && (
           <Moodboard
+            withUndo={withUndo}
             project={project}
             library={library}
             metas={metas}

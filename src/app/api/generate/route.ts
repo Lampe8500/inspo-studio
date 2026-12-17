@@ -1,5 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { SYSTEM, buildUserContent } from "@/lib/prompt";
+import { SECTION_SYSTEM, SYSTEM, buildUserContent } from "@/lib/prompt";
 import type { GenerateEvent, GenerateRequest } from "@/lib/types";
 
 export const maxDuration = 600;
@@ -7,9 +7,10 @@ export const maxDuration = 600;
 const MODEL = process.env.INSPO_MODEL || "claude-opus-5-5";
 
 export async function POST(request: Request) {
-  const req = (await request.json()) as GenerateRequest;
+  const req = (await request.json().catch(() => null)) as GenerateRequest | null;
+  if (!req) return Response.json({ error: "Ugyldig forespørgsel" }, { status: 400 });
   const hasStyle = !!req.palette && req.palette.colors.length + req.palette.fonts.length > 0;
-  if (!Array.isArray(req.picks) || !Array.isArray(req.sites) || (req.picks.length === 0 && !hasStyle)) {
+  if (!Array.isArray(req.picks) || !Array.isArray(req.sites) || (req.picks.length === 0 && !hasStyle && !req.refine)) {
     return Response.json({ error: "Vælg mindst ét element eller nogle farver og fonte først" }, { status: 400 });
   }
 
@@ -30,7 +31,7 @@ export async function POST(request: Request) {
             // Hvis en sikkerhedsklassifikator afviser, prøver API'et selv en anden model.
             betas: ["server-side-fallback-2026-07-01"],
             fallbacks: "default",
-            system: SYSTEM,
+            system: req.refine?.section ? SECTION_SYSTEM : SYSTEM,
             messages: [{ role: "user", content: buildUserContent(req) }],
           },
           { signal: request.signal },

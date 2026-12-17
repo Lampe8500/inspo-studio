@@ -1,3 +1,5 @@
+import { defaultMotion, type MotionSettings } from "./motion";
+
 // Delte typer mellem server (capture/generate) og klient (lærred/moodboard).
 
 export type Rect = { x: number; y: number; w: number; h: number };
@@ -133,6 +135,7 @@ export type Project = {
   followOrder: boolean;
   versions: PageVersion[];
   palette: Palette;
+  motion: MotionSettings;
 };
 
 export const emptyProject = (): Project => ({
@@ -148,6 +151,7 @@ export const emptyProject = (): Project => ({
   followOrder: true,
   versions: [],
   palette: { colors: [], fonts: [] },
+  motion: defaultMotion(),
 });
 
 /** Kort udgave af et projekt til projektlisten */
@@ -188,8 +192,10 @@ export type GenerateRequest = {
     colors: { hex: string; role: string; from: string }[];
     fonts: { family: string; role: string; size: string; weight: string; from: string }[];
   };
-  /** Ved rettelser: den nuværende side og hvad der skal ændres */
-  refine?: { html: string; instruction: string };
+  /** Valgte bevægelses-effekter (id'er) – Claude sætter hooks, effekterne lægges på bagefter */
+  motion?: string[];
+  /** Ved rettelser: den nuværende side og hvad der skal ændres. Med section rettes kun den sektion. */
+  refine?: { html: string; instruction: string; section?: { index: number; html: string } };
 };
 
 /** Linjer i NDJSON-strømmen fra /api/generate */
